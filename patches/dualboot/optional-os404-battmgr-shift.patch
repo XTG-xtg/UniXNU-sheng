@@ -1,0 +1,47 @@
+diff --git a/package/ShengBattmgr.c b/package/ShengBattmgr.c
+--- a/package/ShengBattmgr.c
++++ b/package/ShengBattmgr.c
+@@ -25,8 +25,8 @@ static const struct { uint32_t op; uint32_t prop; int optional; } gFields[] = {
+     /* the fuel gauges: remaining and full charge of each (mAh) */
+     [BmGauge1Remaining] = {SHENG_BATTMGR_OP_BOARD_GET, 0x8a, 0},
+     [BmGauge1Full] = {SHENG_BATTMGR_OP_BOARD_GET, 0x8b, 0},
+-    [BmGauge2Remaining] = {SHENG_BATTMGR_OP_BOARD_GET, 0xa6, 0},
+-    [BmGauge2Full] = {SHENG_BATTMGR_OP_BOARD_GET, 0xa7, 0},
++    [BmGauge2Remaining] = {SHENG_BATTMGR_OP_BOARD_GET, 0xa7, 0},
++    [BmGauge2Full] = {SHENG_BATTMGR_OP_BOARD_GET, 0xa8, 0},
+     [BmFull] = {SHENG_BATTMGR_OP_BATTERY_GET, 18, 1},
+     [BmDesign] = {SHENG_BATTMGR_OP_BATTERY_GET, 17, 1},
+     [BmCycles] = {SHENG_BATTMGR_OP_BATTERY_GET, 16, 1},
+@@ -40,7 +40,7 @@ static const struct { uint32_t op; uint32_t prop; int optional; } gFields[] = {
+     [BmPowerMax] = {SHENG_BATTMGR_OP_BOARD_GET, 0x33, 0},
+     [BmPdVerified] = {SHENG_BATTMGR_OP_BOARD_GET, 0x18, 0},
+     [BmAuthentic] = {SHENG_BATTMGR_OP_BOARD_GET, 0x03, 1},
+-    [BmSlaveAuthentic] = {SHENG_BATTMGR_OP_BOARD_GET, 0xa5, 1},
++    [BmSlaveAuthentic] = {SHENG_BATTMGR_OP_BOARD_GET, 0xa6, 1},
+     [BmInputSuspend] = {SHENG_BATTMGR_OP_BOARD_GET, SHENG_BATTMGR_INPUT_SUSPEND, 0},
+     [BmSmartChg] = {SHENG_BATTMGR_OP_BOARD_GET, SHENG_BATTMGR_SMART_CHG, 0},
+     [BmHealth] = {SHENG_BATTMGR_OP_BATTERY_GET, 1, 1},
+diff --git a/package/ShengBattmgr.h b/package/ShengBattmgr.h
+--- a/package/ShengBattmgr.h
++++ b/package/ShengBattmgr.h
+@@ -36,7 +36,7 @@
+ #define SHENG_SMART_CHG_NAV_DISABLE 0x02u
+ #define SHENG_SMART_CHG_GLOBAL_ENABLE 0x11u
+ #define SHENG_SMART_CHG_GLOBAL_DISABLE 0x10u
+-#define SHENG_BATTMGR_KEYBOARD_PLUGIN 0xe4u
++#define SHENG_BATTMGR_KEYBOARD_PLUGIN 0xe5u
+ #define SHENG_BATTMGR_REQUEST_BYTES 24u
+ #define SHENG_BATTMGR_ENABLE_BYTES 28u
+ #define SHENG_BATTMGR_CHARGE_LIMIT_MIN 60u
+diff --git a/package/ShengChargeAuth.c b/package/ShengChargeAuth.c
+--- a/package/ShengChargeAuth.c
++++ b/package/ShengChargeAuth.c
+@@ -2,7 +2,7 @@
+ #include "ShengChargeAuth.h"
+ #include <string.h>
+ 
+-enum {Owner = 32778, Get = 0x50, Set = 0x51, VerifyDigest = 1, Authentic = 3, SlaveAuthentic = 0xa5,
++enum {Owner = 32778, Get = 0x50, Set = 0x51, VerifyDigest = 1, Authentic = 3, SlaveAuthentic = 0xa6,
+       PdVerified = 0x18, FastchgMode = 0x2b, VdmState = 0x1a};
+ enum {
+     FgRetryMs = 200,

@@ -53,6 +53,10 @@ on:
         description: "Required SHA-256 when data_seed_url is supplied"
         type: string
         default: ""
+      apply_os404_battmgr_shift:
+        description: "Apply Issue #259 +1 battmgr shift ONLY for HyperOS 4 (OS4.0.4.0.XNXCNXM / Android 17 base)"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -63,7 +67,7 @@ concurrency:
 
 jobs:
   package:
-    runs-on: macos-26
+    runs-on: macos-15
     timeout-minutes: 360
     env:
       HOMEBREW_NO_AUTO_UPDATE: 1
@@ -190,6 +194,20 @@ jobs:
           path: uefi-sheng
           submodules: false
 
+      - name: apply dualboot patches (protect HyperOS userdata)
+        env:
+          APPLY_OS404_SHIFT: ${{ inputs.apply_os404_battmgr_shift }}
+        run: |
+          git -C UniXNU apply --check ../device/patches/dualboot/core-dualboot.patch
+          git -C UniXNU apply ../device/patches/dualboot/core-dualboot.patch
+          git -C device/drivers/ShengUfs apply --check ../../patches/dualboot/sheng-ufs-dualboot.patch
+          git -C device/drivers/ShengUfs apply ../../patches/dualboot/sheng-ufs-dualboot.patch
+          if [ "$APPLY_OS404_SHIFT" = "true" ]; then
+            echo "::notice::Applying optional Issue #259 OS4.0.4.0 battmgr +1 property ID shift"
+            git -C device apply --check patches/dualboot/optional-os404-battmgr-shift.patch
+            git -C device apply patches/dualboot/optional-os404-battmgr-shift.patch
+          fi
+
       - name: select Xcode
         run: |
           XCODE_DEV=""
@@ -210,7 +228,7 @@ jobs:
 
       - name: tools
         run: |
-          brew install dtc llvm lld cmake mtools ninja bison pkgconf rustup blacktop/tap/ipsw unifdef zstd openssl@3 glslang
+          brew install dtc llvm lld cmake mtools ninja bison pkgconf rustup blacktop/tap/ipsw unifdef zstd openssl@3 glslang age
           LLVM_PREFIX=$(brew --prefix llvm)
           LLD_PREFIX=$(brew --prefix lld)
           BISON_PREFIX=$(brew --prefix bison)
@@ -246,13 +264,21 @@ jobs:
           # Fail fast, naming the tool, before building.
           ok=1
           for t in clang xcodebuild make git ninja cmake dtc fdtget fdtput aea compression_tool \
-                   mformat mcopy ipsw unifdef zstd; do
+                   mformat mcopy ipsw unifdef zstd age; do
             command -v "$t" >/dev/null || { echo "missing tool: $t"; ok=0; }
           done
           for t in lld-link llvm-lib llvm-rc llvm-nm llvm-objcopy; do
             [ -x "$TOOLCHAIN_DIR/$t" ] || { echo "missing LLVM tool: $t"; ok=0; }
           done
           [ "$ok" = 1 ]
+
+      - name: verify age public key
+        env:
+          AGE_PUBLIC_KEY: ${{ secrets.AGE_PUBLIC_KEY }}
+        run: |
+          [ -n "$AGE_PUBLIC_KEY" ] || { echo "AGE_PUBLIC_KEY secret is required for encrypted artifact uploads" >&2; exit 1; }
+          age --version
+          printf 'age-selftest\n' | age -r "$AGE_PUBLIC_KEY" >/dev/null
 
       - name: platform seed
         id: seed-key
@@ -354,6 +380,28 @@ jobs:
           fi
           scripts/package.sh "${args[@]}"
 
+      - name: dualboot safety verification (refuse userdata target or >192 MiB boot)
+        env:
+          WORK_DIR: ${{ steps.refs.outputs.work_dir }}
+        run: |
+          python3 - "$WORK_DIR" <<'PY'
+          import json, sys
+          from pathlib import Path
+
+          work = Path(sys.argv[1])
+          rec = work / 'tree/build/sheng-source-storage/NativeUfs.command.json'
+          if not rec.is_file():
+              raise SystemExit(f'Missing {rec}; cannot verify dual-boot partition isolation')
+          cmd = json.loads(rec.read_text())
+          if '-DUNIXNU_SHENG_ROOT_PARTITION="linux"' not in cmd:
+              raise SystemExit('SAFETY ABORT: NativeUfs was NOT compiled with -DUNIXNU_SHENG_ROOT_PARTITION="linux"!')
+          for img in sorted((work / 'boot').glob('boot*.img')):
+              sz = img.stat().st_size
+              if not (0 < sz <= 201326592):
+                  raise SystemExit(f'SAFETY ABORT: {img.name} ({sz} bytes) exceeds 192 MiB boot_b ceiling')
+              print(f'Verified {img.name}: {sz} bytes (<= 192 MiB) + linux partition isolation OK')
+          PY
+
       - uses: actions/cache/save@v4
         if: always() && steps.refs.outputs.uses_seed == 'true' && steps.data-cache.outputs.cache-hit != 'true' && hashFiles(format('{0}/runtime/data.dbr', steps.refs.outputs.work_dir)) != ''
         with:
@@ -362,24 +410,84 @@ jobs:
             ${{ steps.refs.outputs.work_dir }}/runtime/inputs.json
           key: ${{ steps.seed-key.outputs.key }}-${{ inputs.os }}-${{ steps.refs.outputs.effective_page }}
 
-      - name: installation seed backup
+      - name: encrypt installation seed
+        if: always() && steps.refs.outputs.uses_seed == 'true' && hashFiles(format('{0}/runtime/data.dbr', steps.refs.outputs.work_dir)) != ''
+        env:
+          AGE_PUBLIC_KEY: ${{ secrets.AGE_PUBLIC_KEY }}
+          WORK_DIR: ${{ steps.refs.outputs.work_dir }}
+          OS_PROFILE: ${{ inputs.os }}
+          EFFECTIVE_PAGE: ${{ steps.refs.outputs.effective_page }}
+        run: |
+          mkdir -p encrypted-artifacts
+          OUT="encrypted-artifacts/installation-seed-dualboot-linux-${OS_PROFILE}-${EFFECTIVE_PAGE}.tar.zst.age"
+          tar -C "$WORK_DIR" -cf - runtime/data.dbr runtime/inputs.json \
+            | zstd -T2 -3 \
+            | age -r "$AGE_PUBLIC_KEY" -o "$OUT"
+          shasum -a 256 "$OUT"
+
+      - name: installation seed backup (age-encrypted)
         if: always() && steps.refs.outputs.uses_seed == 'true' && hashFiles(format('{0}/runtime/data.dbr', steps.refs.outputs.work_dir)) != ''
         uses: actions/upload-artifact@v4
         with:
-          name: installation-seed-${{ inputs.os }}-${{ steps.refs.outputs.effective_page }}
-          retention-days: 1
-          path: |
-            ${{ steps.refs.outputs.work_dir }}/runtime/data.dbr
-            ${{ steps.refs.outputs.work_dir }}/runtime/inputs.json
-
-      - name: images
-        uses: actions/upload-artifact@v4
-        with:
-          name: images-${{ inputs.os }}-${{ steps.refs.outputs.effective_page }}${{ inputs.ram == 'all' && '' || format('-{0}', inputs.ram) }}
+          name: installation-seed-dualboot-linux-${{ inputs.os }}-${{ steps.refs.outputs.effective_page }}-age
           retention-days: 1
           if-no-files-found: error
-          path: |
-            ${{ steps.refs.outputs.work_dir }}/boot/boot*.img
-            ${{ steps.refs.outputs.work_dir }}/payload/payload.img
-            ${{ steps.refs.outputs.work_dir }}/kernel/kernel.macho
-            ${{ steps.refs.outputs.work_dir }}/package.manifest.json
+          path: encrypted-artifacts/installation-seed-dualboot-linux-${{ inputs.os }}-${{ steps.refs.outputs.effective_page }}.tar.zst.age
+
+      - name: encrypt images and dual SDKs (MacOSX.sdk + iPhoneOS.sdk)
+        env:
+          AGE_PUBLIC_KEY: ${{ secrets.AGE_PUBLIC_KEY }}
+          WORK_DIR: ${{ steps.refs.outputs.work_dir }}
+          OS_PROFILE: ${{ inputs.os }}
+          EFFECTIVE_PAGE: ${{ steps.refs.outputs.effective_page }}
+          RAM_TARGET: ${{ inputs.ram }}
+        run: |
+          mkdir -p encrypted-artifacts
+          RAM_SUFFIX=""
+          [ "$RAM_TARGET" = "all" ] || RAM_SUFFIX="-${RAM_TARGET}"
+          IMG_OUT="encrypted-artifacts/images-dualboot-linux-${OS_PROFILE}-${EFFECTIVE_PAGE}${RAM_SUFFIX}.tar.zst.age"
+          (cd "$WORK_DIR" && tar -cf - boot/boot*.img payload/payload.img kernel/kernel.macho package.manifest.json) \
+            | zstd -T2 -3 \
+            | age -r "$AGE_PUBLIC_KEY" -o "$IMG_OUT"
+
+          MAC_SDK_PATH=$(xcrun --sdk macosx --show-sdk-path)
+          MAC_SDK_VER=$(xcrun --sdk macosx --show-sdk-version)
+          MAC_SDK_OUT="encrypted-artifacts/MacOSX-${MAC_SDK_VER}.sdk.tar.zst.age"
+          echo "Packing MacOSX.sdk (${MAC_SDK_VER}) from ${MAC_SDK_PATH}"
+          tar -C "$MAC_SDK_PATH" -cf - . \
+            | zstd -T2 -3 \
+            | age -r "$AGE_PUBLIC_KEY" -o "$MAC_SDK_OUT"
+
+          IOS_SDK_PATH=$(xcrun --sdk iphoneos --show-sdk-path)
+          IOS_SDK_VER=$(xcrun --sdk iphoneos --show-sdk-version)
+          IOS_SDK_OUT="encrypted-artifacts/iPhoneOS-${IOS_SDK_VER}.sdk.tar.zst.age"
+          echo "Packing iPhoneOS.sdk (${IOS_SDK_VER}) from ${IOS_SDK_PATH}"
+          tar -C "$IOS_SDK_PATH" -cf - . \
+            | zstd -T2 -3 \
+            | age -r "$AGE_PUBLIC_KEY" -o "$IOS_SDK_OUT"
+
+          shasum -a 256 "$IMG_OUT" "$MAC_SDK_OUT" "$IOS_SDK_OUT"
+
+      - name: images (age-encrypted)
+        uses: actions/upload-artifact@v4
+        with:
+          name: images-dualboot-linux-${{ inputs.os }}-${{ steps.refs.outputs.effective_page }}${{ inputs.ram == 'all' && '' || format('-{0}', inputs.ram) }}-age
+          retention-days: 1
+          if-no-files-found: error
+          path: encrypted-artifacts/images-dualboot-linux-${{ inputs.os }}-${{ steps.refs.outputs.effective_page }}${{ inputs.ram == 'all' && '' || format('-{0}', inputs.ram) }}.tar.zst.age
+
+      - name: MacOSX.sdk (age-encrypted)
+        uses: actions/upload-artifact@v4
+        with:
+          name: macosx-sdk-age
+          retention-days: 1
+          if-no-files-found: error
+          path: encrypted-artifacts/MacOSX-*.sdk.tar.zst.age
+
+      - name: iPhoneOS.sdk (age-encrypted)
+        uses: actions/upload-artifact@v4
+        with:
+          name: iphoneos-sdk-age
+          retention-days: 1
+          if-no-files-found: error
+          path: encrypted-artifacts/iPhoneOS-*.sdk.tar.zst.age
