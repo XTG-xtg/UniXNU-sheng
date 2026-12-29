@@ -62,15 +62,16 @@ permissions:
   contents: read
 
 concurrency:
-  group: package-${{ github.ref }}-${{ inputs.os }}-${{ inputs.page_size }}
-  cancel-in-progress: true
+  group: package-macos-26-intel
+  cancel-in-progress: false
 
 jobs:
   package:
-    runs-on: macos-26
+    runs-on: macos-26-intel
     timeout-minutes: 360
     env:
       HOMEBREW_NO_AUTO_UPDATE: 1
+      HOMEBREW_NO_INSTALL_UPGRADE: 1
     steps:
       - uses: actions/checkout@v4
         with:
@@ -210,6 +211,7 @@ jobs:
 
       - name: select Xcode
         run: |
+          [ "$(uname -m)" = x86_64 ] || { echo "This job requires an Intel macOS host" >&2; exit 1; }
           XCODE_DEV=""
           if [ -d "/Applications/Xcode_26.6.app/Contents/Developer" ]; then
             XCODE_DEV="/Applications/Xcode_26.6.app/Contents/Developer"
@@ -224,19 +226,27 @@ jobs:
           [ -n "$XCODE_DEV" ] || { echo "No usable Xcode installation found under /Applications" >&2; exit 1; }
           echo "DEVELOPER_DIR=$XCODE_DEV" >> "$GITHUB_ENV"
           DEVELOPER_DIR="$XCODE_DEV" xcodebuild -version
+          DEVELOPER_DIR="$XCODE_DEV" xcrun --sdk macosx --show-sdk-version
           DEVELOPER_DIR="$XCODE_DEV" xcrun --sdk iphoneos --show-sdk-version
 
       - name: tools
         run: |
-          brew install dtc llvm lld cmake mtools ninja bison pkgconf rustup blacktop/tap/ipsw unifdef zstd openssl@3 glslang age
-          LLVM_PREFIX=$(brew --prefix llvm)
-          LLD_PREFIX=$(brew --prefix lld)
+          # The x64 image includes LLVM 20. Use its matching linker and keep the preinstalled tools.
+          brew list --versions llvm@20
+          brew install dtc lld@20 mtools bison blacktop/tap/ipsw unifdef glslang age
+          LLVM_PREFIX=$(brew --prefix llvm@20)
+          LLD_PREFIX=$(brew --prefix lld@20)
           BISON_PREFIX=$(brew --prefix bison)
           OPENSSL_PREFIX=$(brew --prefix openssl@3)
-          # Keep Homebrew llvm OFF PATH so Xcode clang compiles XNU/macOS cleanly.
+          HOST_TOOLS_DIR="$RUNNER_TEMP/unixnu-host-tools"
+          mkdir -p "$HOST_TOOLS_DIR"
+          # Expose LLVM utilities while leaving Xcode clang and ld on PATH.
+          ln -sf "$LLVM_PREFIX"/bin/llvm-* "$LLD_PREFIX/bin/ld.lld" "$HOST_TOOLS_DIR/"
+          export PATH="$HOME/.cargo/bin:$BISON_PREFIX/bin:$HOST_TOOLS_DIR:$PATH"
           {
             echo "$HOME/.cargo/bin"
             echo "$BISON_PREFIX/bin"
+            echo "$HOST_TOOLS_DIR"
           } >> "$GITHUB_PATH"
           echo "PKG_CONFIG_PATH=${OPENSSL_PREFIX}/lib/pkgconfig:${PKG_CONFIG_PATH:-}" >> "$GITHUB_ENV"
           TOOLCHAIN_DIR="$(pwd)/uefi-toolchain"
@@ -248,6 +258,17 @@ jobs:
           echo "CLANG_BIN=$TOOLCHAIN_DIR/" >> "$GITHUB_ENV"
           echo "NATIVE_METAL_DIR=$(pwd)/NativeMetal" >> "$GITHUB_ENV"
           echo "UNIXNU_NATIVEMETAL_DIR=$(pwd)/NativeMetal" >> "$GITHUB_ENV"
+
+          # A source build of Homebrew rustup would also build the unversioned LLVM.
+          if ! command -v rustup >/dev/null; then
+            (
+              cd "$RUNNER_TEMP"
+              curl -fsSL --retry 3 https://static.rust-lang.org/rustup/archive/1.29.4/x86_64-apple-darwin/rustup-init -o rustup-init
+              printf '%s  rustup-init\n' f97e49b1b02ec47930267463c8f1167971e1cef8b664ef98eabb891cdd420d40 | shasum -a 256 -c -
+              chmod +x rustup-init
+              ./rustup-init -y --no-modify-path --profile minimal --default-toolchain none
+            )
+          fi
 
           RUST_CHANNEL="stable"
           if [ -f "NativeMetal/rust-toolchain.toml" ]; then
